@@ -1,0 +1,87 @@
+name: easytalk
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  fastapi:
+    build: ./backend
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_HOST: postgres
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+      LLM_PROXY_URL: http://llm-proxy:8000
+      STT_URL: http://stt:8000
+      TTS_URL: http://tts:8000
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - audio_data:/data/audio
+      - ./backend/app:/app/app
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+
+  llm-proxy:
+    build: ./llm-proxy
+    restart: unless-stopped
+    # No API key here by design (BYOK model): fastapi decrypts each user's
+    # own key from Postgres and passes it per-request. llm-proxy is stateless.
+
+  stt:
+    build: ./stt
+    restart: unless-stopped
+    environment:
+      # The xet-accelerated HF download backend has been stalling on this
+      # network; force the plain HTTP downloader instead.
+      HF_HUB_DISABLE_XET: "1"
+    volumes:
+      - whisper_models:/root/.cache/huggingface
+
+  tts:
+    build: ./tts
+    restart: unless-stopped
+    volumes:
+      - kokoro_models:/data/models
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    volumes:
+      - ./frontend/src:/app/src
+      - ./frontend/index.html:/app/index.html
+
+  nginx:
+    image: nginx:alpine
+    restart: unless-stopped
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "8080:80"
+    depends_on:
+      - frontend
+      - fastapi
+
+volumes:
+  postgres_data:
+  audio_data:
+  whisper_models:
+  kokoro_models:
